@@ -1419,7 +1419,7 @@ export function AdminDashboard() {
                 className="w-full min-h-[42px] px-3 rounded-xl bg-[#0B1325] border border-slate-700 text-xs text-white"
               />
               <input
-                placeholder="Firebase Auth UID (optional)"
+                placeholder="Student Firebase Auth UID (needed for student QR scan)"
                 value={stuUid}
                 onChange={(e) => setStuUid(e.target.value)}
                 className="w-full min-h-[42px] px-3 rounded-xl bg-[#0B1325] border border-slate-700 text-xs font-mono text-white"
@@ -2952,13 +2952,13 @@ export function AdminDashboard() {
               </select>
             </label>
             <label className="space-y-1 block">
-              <span className="text-slate-300">Firebase Auth UID</span>
+              <span className="text-slate-300">Firebase Auth UID (for student login &amp; QR scan)</span>
               <input
                 value={editingStudent.uid || ''}
                 onChange={(e) =>
                   setEditingStudent({ ...editingStudent, uid: e.target.value })
                 }
-                placeholder="Link user UID"
+                placeholder="Paste student's Firebase Auth UID"
                 className="w-full min-h-[40px] px-3 rounded-xl bg-[#0B1325] border border-slate-700 font-mono text-white"
               />
             </label>

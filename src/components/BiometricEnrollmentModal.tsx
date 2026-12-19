@@ -269,7 +269,7 @@ export function BiometricEnrollmentModal({
 
       await saveEncryptedFaceEmbedding({
         studentId: student.id,
-        uid,
+        uid: student.uid || uid,
         encryptedEmbedding: encrypted.encryptedEmbedding,
         iv: encrypted.iv,
         authTag: encrypted.authTag,

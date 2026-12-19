@@ -493,11 +493,86 @@ async function resolveCallerRoleIds(
     fsGetDoc(`faculty_by_uid/${encodeURIComponent(uid)}`, rawToken),
     fsGetDoc(`students_by_uid/${encodeURIComponent(uid)}`, rawToken),
   ]);
+
+  let facultyId = facLookup ? readFsString(facLookup, 'entityId') || null : null;
+  let studentId = stuLookup ? readFsString(stuLookup, 'entityId') || null : null;
+  let studentClassId = stuLookup ? readFsString(stuLookup, 'classId') || null : null;
+
+  // Fallback: if students_by_uid/{uid} is missing, look up students where uid == caller.uid and self-heal
+  if (!studentId) {
+    const stuMatches = await fsRunQuery('students', 'uid', uid, rawToken, 1);
+    const matched = stuMatches.find((d) => readFsString(d, 'uid') === uid);
+    if (matched) {
+      const idFromName = (matched.name || '').split('/').pop() || '';
+      const clsId = readFsString(matched, 'classId');
+      const deptId = readFsString(matched, 'departmentId');
+      if (idFromName && safeId(idFromName)) {
+        studentId = idFromName;
+        studentClassId = clsId || null;
+        if (clsId && deptId) {
+          await fsCommit(
+            [
+              {
+                update: {
+                  name: makeDocName(`students_by_uid/${uid}`),
+                  fields: toFsFields({
+                    entityId: idFromName,
+                    classId: clsId,
+                    departmentId: deptId,
+                    uid,
+                  }),
+                },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+            ],
+            rawToken,
+          ).catch(() => {});
+        }
+      }
+    }
+  } else if (!studentClassId) {
+    const stuDoc = await fsGetDoc(`students/${encodeURIComponent(studentId)}`, rawToken);
+    if (stuDoc) {
+      studentClassId = readFsString(stuDoc, 'classId') || null;
+    }
+  }
+
+  // Fallback: if faculty_by_uid/{uid} is missing, look up faculty where uid == caller.uid and self-heal
+  if (!facultyId) {
+    const facMatches = await fsRunQuery('faculty', 'uid', uid, rawToken, 1);
+    const matched = facMatches.find((d) => readFsString(d, 'uid') === uid);
+    if (matched) {
+      const idFromName = (matched.name || '').split('/').pop() || '';
+      const deptId = readFsString(matched, 'departmentId');
+      if (idFromName && safeId(idFromName)) {
+        facultyId = idFromName;
+        if (deptId) {
+          await fsCommit(
+            [
+              {
+                update: {
+                  name: makeDocName(`faculty_by_uid/${uid}`),
+                  fields: toFsFields({
+                    entityId: idFromName,
+                    departmentId: deptId,
+                    uid,
+                  }),
+                },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+            ],
+            rawToken,
+          ).catch(() => {});
+        }
+      }
+    }
+  }
+
   return {
     isAdmin,
-    facultyId: facLookup ? readFsString(facLookup, 'entityId') || null : null,
-    studentId: stuLookup ? readFsString(stuLookup, 'entityId') || null : null,
-    studentClassId: stuLookup ? readFsString(stuLookup, 'classId') || null : null,
+    facultyId,
+    studentId,
+    studentClassId,
   };
 }
 
@@ -1308,7 +1383,9 @@ export function createApiApp() {
       res.status(403).json({
         valid: false,
         failedStage: 'NOT_A_STUDENT',
-        error: 'A registered student account is required to mark attendance.',
+        error: roles.isAdmin
+          ? 'No student profile is linked to this session yet. Sign out and sign back in with your USN and password on the Student tab.'
+          : 'A registered student account is required to mark attendance. Please sign out and sign back in with your registered USN and password.',
       });
       return;
     }

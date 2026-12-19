@@ -124,6 +124,73 @@ export async function bootstrapInitialAdmin(
   }
 }
 
+export async function ensureFacultyRoleLink(
+  faculty: Pick<FacultyMember, 'id' | 'departmentId'>,
+  uid: string,
+): Promise<void> {
+  const cleanUid = uid.trim();
+  if (!cleanUid || !faculty.id || !faculty.departmentId) return;
+  const ref = doc(db, 'faculty_by_uid', cleanUid);
+  const existing = await getDoc(ref).catch(() => null);
+  if (existing?.exists()) {
+    const data = existing.data() as { entityId?: string; departmentId?: string; uid?: string };
+    if (
+      data.entityId === faculty.id &&
+      data.departmentId === faculty.departmentId &&
+      data.uid === cleanUid
+    ) {
+      return;
+    }
+  }
+  try {
+    await setDoc(ref, {
+      entityId: faculty.id,
+      departmentId: faculty.departmentId,
+      uid: cleanUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `faculty_by_uid/${cleanUid}`);
+  }
+}
+
+export async function ensureStudentRoleLink(
+  student: Pick<StudentRecord, 'id' | 'classId' | 'departmentId'>,
+  uid: string,
+): Promise<void> {
+  const cleanUid = uid.trim();
+  if (!cleanUid || !student.id || !student.classId || !student.departmentId) return;
+  const ref = doc(db, 'students_by_uid', cleanUid);
+  const existing = await getDoc(ref).catch(() => null);
+  if (existing?.exists()) {
+    const data = existing.data() as {
+      entityId?: string;
+      classId?: string;
+      departmentId?: string;
+      uid?: string;
+    };
+    if (
+      data.entityId === student.id &&
+      data.classId === student.classId &&
+      data.departmentId === student.departmentId &&
+      data.uid === cleanUid
+    ) {
+      return;
+    }
+  }
+  try {
+    await setDoc(ref, {
+      entityId: student.id,
+      classId: student.classId,
+      departmentId: student.departmentId,
+      uid: cleanUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `students_by_uid/${cleanUid}`);
+  }
+}
+
 export async function resolveUserRoles(
   uid: string,
   email: string | null,
@@ -148,32 +215,68 @@ export async function resolveUserRoles(
       void ensureBootstrapAdminRecord(uid, email, displayName);
     }
 
-    const facultyId = facultyLookupSnap?.exists()
+    let facultyId = facultyLookupSnap?.exists()
       ? (facultyLookupSnap.data().entityId as string)
       : null;
-    const studentId = studentLookupSnap?.exists()
+    let studentId = studentLookupSnap?.exists()
       ? (studentLookupSnap.data().entityId as string)
       : null;
 
     let studentProfile: StudentRecord | null = null;
     if (studentId) {
-      const sSnap = await getDoc(doc(db, 'students', studentId));
-      if (sSnap.exists()) {
+      const sSnap = await getDoc(doc(db, 'students', studentId)).catch(() => null);
+      if (sSnap?.exists()) {
         studentProfile = {
           id: sSnap.id,
           ...(sSnap.data() as Omit<StudentRecord, 'id'>),
         };
+      } else {
+        studentId = null;
+      }
+    }
+
+    // Self-heal missing students_by_uid lookup if the student record itself is bound to this UID
+    if (!studentId) {
+      const stuQuerySnap = await getDocs(
+        query(collection(db, 'students'), where('uid', '==', uid), limit(1)),
+      ).catch(() => null);
+      if (stuQuerySnap && !stuQuerySnap.empty) {
+        const d = stuQuerySnap.docs[0];
+        studentProfile = {
+          id: d.id,
+          ...(d.data() as Omit<StudentRecord, 'id'>),
+        };
+        studentId = d.id;
+        void ensureStudentRoleLink(studentProfile, uid).catch(() => {});
       }
     }
 
     let facultyProfile: FacultyMember | null = null;
     if (facultyId) {
-      const fSnap = await getDoc(doc(db, 'faculty', facultyId));
-      if (fSnap.exists()) {
+      const fSnap = await getDoc(doc(db, 'faculty', facultyId)).catch(() => null);
+      if (fSnap?.exists()) {
         facultyProfile = {
           id: fSnap.id,
           ...(fSnap.data() as Omit<FacultyMember, 'id'>),
         };
+      } else {
+        facultyId = null;
+      }
+    }
+
+    // Self-heal missing faculty_by_uid lookup if the faculty record itself is bound to this UID
+    if (!facultyId) {
+      const facQuerySnap = await getDocs(
+        query(collection(db, 'faculty'), where('uid', '==', uid), limit(1)),
+      ).catch(() => null);
+      if (facQuerySnap && !facQuerySnap.empty) {
+        const d = facQuerySnap.docs[0];
+        facultyProfile = {
+          id: d.id,
+          ...(d.data() as Omit<FacultyMember, 'id'>),
+        };
+        facultyId = d.id;
+        void ensureFacultyRoleLink(facultyProfile, uid).catch(() => {});
       }
     }
 
@@ -726,6 +829,10 @@ export async function updateFacultyByAdmin(
   }
   const cleanUid = data.uid?.trim() || '';
   try {
+    const existingFacSnap = await getDoc(doc(db, 'faculty', facultyId)).catch(() => null);
+    const oldUid = existingFacSnap?.exists()
+      ? String((existingFacSnap.data() as { uid?: string }).uid || '').trim()
+      : '';
     const batch = writeBatch(db);
     batch.update(doc(db, 'faculty', facultyId), {
       fullName: data.fullName.trim(),
@@ -753,6 +860,9 @@ export async function updateFacultyByAdmin(
           updatedAt: serverTimestamp(),
         });
       }
+    }
+    if (oldUid && oldUid !== cleanUid) {
+      batch.delete(doc(db, 'faculty_by_uid', oldUid));
     }
     if (cleanUid) {
       batch.set(doc(db, 'faculty_by_uid', cleanUid), {
@@ -940,6 +1050,10 @@ export async function updateStudentByAdmin(
 ): Promise<void> {
   const cleanUid = data.uid?.trim() || '';
   try {
+    const existingStuSnap = await getDoc(doc(db, 'students', studentId)).catch(() => null);
+    const oldUid = existingStuSnap?.exists()
+      ? String((existingStuSnap.data() as { uid?: string }).uid || '').trim()
+      : '';
     const batch = writeBatch(db);
     batch.update(doc(db, 'students', studentId), {
       fullName: data.fullName.trim(),
@@ -948,6 +1062,9 @@ export async function updateStudentByAdmin(
       uid: cleanUid,
       updatedAt: serverTimestamp(),
     });
+    if (oldUid && oldUid !== cleanUid) {
+      batch.delete(doc(db, 'students_by_uid', oldUid));
+    }
     if (cleanUid) {
       batch.set(doc(db, 'students_by_uid', cleanUid), {
         entityId: studentId,

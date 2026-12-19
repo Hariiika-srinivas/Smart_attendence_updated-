@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Check,
+  Copy,
   KeyRound,
   Loader2,
   LogIn,
@@ -9,6 +11,7 @@ import {
 } from 'lucide-react';
 import { hashPasswordApi, verifyPasswordApi } from '../services/apiClient';
 import {
+  ensureFacultyRoleLink,
   getFacultyByCode,
   getFacultyPrivateContact,
   listDepartments,
@@ -57,6 +60,8 @@ export function FacultyAuthCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [needsUidLinkForCode, setNeedsUidLinkForCode] = useState<string | null>(null);
+  const [copiedUid, setCopiedUid] = useState(false);
 
   // Sign In state
   const [loginFacultyId, setLoginFacultyId] = useState(defaultFacultyCode);
@@ -99,6 +104,7 @@ export function FacultyAuthCard({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setNeedsUidLinkForCode(null);
 
     const cleanCode = loginFacultyId.trim().toUpperCase();
     if (!/^[A-Z0-9_-]{3,32}$/.test(cleanCode)) {
@@ -122,6 +128,13 @@ export function FacultyAuthCard({
         throw new Error(`Faculty account ${cleanCode} is currently ${faculty.status}. Contact Admin.`);
       }
 
+      if (!isAdmin && !faculty.uid) {
+        setNeedsUidLinkForCode(faculty.facultyCode || cleanCode);
+        throw new Error(
+          `Faculty ID ${cleanCode} exists but is not linked to your sign-in account yet. Copy your Auth UID below and ask Admin to link it under Users & Biometrics → Faculty → Edit.`,
+        );
+      }
+
       if (!isAdmin && faculty.uid && faculty.uid !== uid) {
         throw new Error(
           `Faculty ID ${cleanCode} is bound to another Google identity. Sign in with that faculty member's Google account or ask Admin to relink UID.`,
@@ -136,6 +149,9 @@ export function FacultyAuthCard({
       }
 
       await verifyPasswordApi(loginPassword, contact.passwordHash);
+
+      // Guarantee faculty_by_uid/{uid} exists before opening dashboard so QR generation works immediately
+      await ensureFacultyRoleLink(faculty, uid);
 
       await onSignedIn(faculty);
     } catch (err) {
@@ -289,8 +305,31 @@ export function FacultyAuthCard({
         </div>
       )}
       {error && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
-          {error}
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-2">
+          <p>{error}</p>
+          {needsUidLinkForCode && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <code className="px-2 py-1 rounded bg-[#0B1325] border border-slate-700 font-mono text-[11px] text-slate-100 break-all">
+                {uid}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(uid);
+                    setCopiedUid(true);
+                    window.setTimeout(() => setCopiedUid(false), 2000);
+                  } catch {
+                    // ignore clipboard error
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-medium"
+              >
+                {copiedUid ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                {copiedUid ? 'Copied UID' : 'Copy UID'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -350,7 +389,7 @@ export function FacultyAuthCard({
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-1.5">
           <p className="font-semibold">Departments Not Configured Yet</p>
           <p>
-            Ask your Administrator to initialize departments from Admin → Overview or Rooms &amp; Beacons before signing up a new faculty account.
+            Ask your Administrator to initialize departments from Admin → Overview or Classrooms &amp; Geofences before signing up a new faculty account.
           </p>
         </div>
       ) : (

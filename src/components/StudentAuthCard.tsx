@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Check,
+  Copy,
   KeyRound,
   Loader2,
   LogIn,
@@ -9,6 +11,7 @@ import {
 } from 'lucide-react';
 import { hashPasswordApi, verifyPasswordApi } from '../services/apiClient';
 import {
+  ensureStudentRoleLink,
   getStudentByUsn,
   getStudentPrivateContact,
   listClasses,
@@ -58,6 +61,8 @@ export function StudentAuthCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [needsUidLinkForUsn, setNeedsUidLinkForUsn] = useState<string | null>(null);
+  const [copiedUid, setCopiedUid] = useState(false);
 
   // Sign In state
   const [loginUsn, setLoginUsn] = useState(defaultUsn);
@@ -117,6 +122,7 @@ export function StudentAuthCard({
     setError(null);
     setNotice(null);
     setNeedsInitialPasswordFor(null);
+    setNeedsUidLinkForUsn(null);
 
     const cleanUsn = loginUsn.trim().toUpperCase();
     if (!/^[A-Z0-9_-]{3,32}$/.test(cleanUsn)) {
@@ -139,6 +145,12 @@ export function StudentAuthCard({
       if (student.status !== 'ACTIVE') {
         throw new Error(`Student account ${cleanUsn} is currently ${student.status}. Contact Admin.`);
       }
+      if (!isAdmin && !student.uid) {
+        setNeedsUidLinkForUsn(student.usn);
+        throw new Error(
+          `USN ${cleanUsn} exists but is not linked to your sign-in account yet. Copy your Auth UID below and ask Admin to link it under Users & Biometrics → Students → Edit.`,
+        );
+      }
       if (!isAdmin && student.uid && student.uid !== uid) {
         throw new Error(
           `USN ${cleanUsn} is linked to a different Google identity. Sign in with that student's Google account or ask Admin to update UID.`,
@@ -159,6 +171,9 @@ export function StudentAuthCard({
       }
 
       await verifyPasswordApi(loginPassword, contact.passwordHash);
+
+      // Guarantee students_by_uid/{uid} exists before opening dashboard so QR scanning works immediately
+      await ensureStudentRoleLink(student, uid);
 
       await onSignedIn(student);
     } catch (err) {
@@ -324,8 +339,31 @@ export function StudentAuthCard({
         </div>
       )}
       {error && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
-          {error}
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-2">
+          <p>{error}</p>
+          {needsUidLinkForUsn && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <code className="px-2 py-1 rounded bg-[#0B1325] border border-slate-700 font-mono text-[11px] text-slate-100 break-all">
+                {uid}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(uid);
+                    setCopiedUid(true);
+                    window.setTimeout(() => setCopiedUid(false), 2000);
+                  } catch {
+                    // ignore clipboard error
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-medium"
+              >
+                {copiedUid ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                {copiedUid ? 'Copied UID' : 'Copy UID'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
