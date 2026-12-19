@@ -1,10 +1,15 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   browserPopupRedirectResolver,
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
+  type User,
   type UserCredential,
 } from 'firebase/auth';
 import {
@@ -41,11 +46,33 @@ export function formatFirebaseAuthError(err: unknown): string {
   if (code === 'auth/unauthorized-domain') {
     return `Domain "${hostname}" is not authorized in Firebase Authentication. Add "${hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`;
   }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not enabled yet in Firebase Console. Open Firebase Console → Authentication → Sign-in method and enable "Email/Password".';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Invalid email or password. Double-check your credentials or switch to Sign Up to create the account.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Switch to Sign In and enter your password.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 6 characters with a mix of letters and numbers.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many failed attempts. Please wait a minute and try again.';
+  }
   if (code === 'auth/popup-blocked') {
-    return 'Google sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
+    return 'Google sign-in popup was blocked by your browser. Please allow popups or use Email & Password sign-in.';
   }
   if (code === 'auth/operation-not-supported-in-this-environment') {
-    return 'Popup sign-in is not supported in this browser environment. Please open the app directly in a standard browser tab and try again.';
+    return 'Popup sign-in is not supported in this browser environment. Use Email & Password sign-in or open the app in a standard browser tab.';
   }
   if (code === 'auth/popup-closed-by-user') {
     return 'Google sign-in popup was closed before completing authentication.';
@@ -60,12 +87,12 @@ export function formatFirebaseAuthError(err: unknown): string {
     message.includes('Pending promise was never set') ||
     message.includes('INTERNAL ASSERTION FAILED')
   ) {
-    return 'Google sign-in popup was interrupted before finishing. Please wait a moment and click Sign In again.';
+    return 'Google sign-in popup was interrupted before finishing. Please try again or use Email & Password sign-in.';
   }
   if (message) {
     return message;
   }
-  return 'Google authentication failed. Please try again.';
+  return 'Authentication failed. Please try again.';
 }
 
 export async function signInWithGoogle(): Promise<UserCredential | null> {
@@ -89,6 +116,54 @@ export async function signInWithGoogle(): Promise<UserCredential | null> {
 
   activeGooglePopupPromise = popupPromise;
   return popupPromise;
+}
+
+export async function signInWithEmail(
+  email: string,
+  password: string,
+): Promise<UserCredential> {
+  try {
+    return await signInWithEmailAndPassword(auth, email.trim(), password);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function signUpWithEmail(
+  email: string,
+  password: string,
+  displayName?: string,
+): Promise<UserCredential> {
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    if (displayName?.trim()) {
+      await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => {});
+    }
+    if (!cred.user.emailVerified) {
+      await sendEmailVerification(cred.user).catch(() => {});
+    }
+    return cred;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  const current = auth.currentUser;
+  if (!current) throw new Error('Please sign in first.');
+  try {
+    await sendEmailVerification(current);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function reloadCurrentUser(): Promise<User | null> {
+  const current = auth.currentUser;
+  if (!current) return null;
+  await current.reload();
+  await current.getIdToken(true);
+  return auth.currentUser;
 }
 
 export async function consumeRedirectSignIn(): Promise<void> {

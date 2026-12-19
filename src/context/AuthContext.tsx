@@ -11,7 +11,11 @@ import {
   auth,
   formatFirebaseAuthError,
   logOut,
+  reloadCurrentUser,
+  resendVerificationEmail,
+  signInWithEmail,
   signInWithGoogle,
+  signUpWithEmail,
 } from '../lib/firebase';
 import { fetchServerTimeApi } from '../services/apiClient';
 import {
@@ -52,6 +56,7 @@ interface AuthContextValue {
   serverTime: ServerTimeInfo | null;
   signingIn: boolean;
   authError: string | null;
+  authNotice: string | null;
   clearAuthError: () => void;
   refreshProfile: () => Promise<void>;
   refreshServerTime: () => Promise<void>;
@@ -61,6 +66,19 @@ interface AuthContextValue {
   activateFacultySession: (faculty: FacultyMember) => void;
   lockFacultySession: () => void;
   loginWithGoogle: (targetPortal?: UserRole, initialAuthMode?: AuthFormMode) => Promise<void>;
+  loginWithEmail: (
+    email: string,
+    password: string,
+    targetPortal: UserRole,
+  ) => Promise<void>;
+  signupWithEmail: (
+    email: string,
+    password: string,
+    displayName: string,
+    targetPortal: UserRole,
+  ) => Promise<void>;
+  resendVerification: () => Promise<void>;
+  refreshEmailVerification: () => Promise<boolean>;
   logout: () => Promise<void>;
 }
 
@@ -86,6 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [serverTime, setServerTime] = useState<ServerTimeInfo | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const requestedPortalRef = useRef<UserRole | null>(null);
   const requestedAuthModeRef = useRef<AuthFormMode | null>(null);
@@ -97,6 +116,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
+    setAuthNotice(null);
   }, []);
 
   const refreshServerTime = useCallback(async () => {
@@ -133,6 +153,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.sessionStorage.removeItem(`vc_fac_unlocked_${u.uid}`);
     } catch {
       // ignore storage errors
+    }
+
+    // Email/Password accounts must verify their email before Firestore rules allow role lookups
+    if (!u.emailVerified) {
+      setIsAdmin(false);
+      setLoadingRole(false);
+      const pendingPortal = requestedPortalRef.current;
+      if (pendingPortal === 'student' || pendingPortal === 'faculty' || pendingPortal === 'admin') {
+        setActivePortal(pendingPortal);
+      }
+      return;
     }
 
     if (!preserveSession) {
@@ -229,13 +260,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (pendingPortal === 'admin') {
-        if (resolved.isAdmin) {
-          setActivePortal('admin');
-        } else if (resolved.facultyId) {
-          setActivePortal('faculty');
-        } else {
-          setActivePortal('student');
-        }
+        setActivePortal('admin');
       } else if (resolved.isAdmin) {
         setActivePortal('admin');
       } else if (resolved.facultyId && !resolved.studentId) {
@@ -331,6 +356,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setFacultyAuthMode('signin');
   }, []);
 
+  const storePendingSelection = (targetPortal?: UserRole, initialAuthMode?: AuthFormMode) => {
+    if (targetPortal) {
+      requestedPortalRef.current = targetPortal;
+    }
+    if (initialAuthMode) {
+      requestedAuthModeRef.current = initialAuthMode;
+      if (targetPortal === 'student') {
+        setStudentAuthMode(initialAuthMode);
+      } else if (targetPortal === 'faculty') {
+        setFacultyAuthMode(initialAuthMode);
+      }
+    }
+    try {
+      if (targetPortal) {
+        window.sessionStorage.setItem('vc_pending_portal', targetPortal);
+      } else {
+        window.sessionStorage.removeItem('vc_pending_portal');
+      }
+      if (initialAuthMode) {
+        window.sessionStorage.setItem('vc_pending_auth_mode', initialAuthMode);
+      } else {
+        window.sessionStorage.removeItem('vc_pending_auth_mode');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const loginWithGoogle = useCallback(
     async (targetPortal?: UserRole, initialAuthMode?: AuthFormMode) => {
       if (signingInRef.current) {
@@ -338,31 +391,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       signingInRef.current = true;
       setAuthError(null);
-      if (targetPortal) {
-        requestedPortalRef.current = targetPortal;
-      }
-      if (initialAuthMode) {
-        requestedAuthModeRef.current = initialAuthMode;
-        if (targetPortal === 'student') {
-          setStudentAuthMode(initialAuthMode);
-        } else if (targetPortal === 'faculty') {
-          setFacultyAuthMode(initialAuthMode);
-        }
-      }
-      try {
-        if (targetPortal) {
-          window.sessionStorage.setItem('vc_pending_portal', targetPortal);
-        } else {
-          window.sessionStorage.removeItem('vc_pending_portal');
-        }
-        if (initialAuthMode) {
-          window.sessionStorage.setItem('vc_pending_auth_mode', initialAuthMode);
-        } else {
-          window.sessionStorage.removeItem('vc_pending_auth_mode');
-        }
-      } catch {
-        // ignore storage errors
-      }
+      setAuthNotice(null);
+      storePendingSelection(targetPortal, initialAuthMode);
       setSigningIn(true);
       try {
         await signInWithGoogle();
@@ -376,8 +406,93 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const loginWithEmail = useCallback(
+    async (email: string, password: string, targetPortal: UserRole) => {
+      if (signingInRef.current) return;
+      signingInRef.current = true;
+      setAuthError(null);
+      setAuthNotice(null);
+      storePendingSelection(targetPortal, 'signin');
+      setSigningIn(true);
+      try {
+        const cred = await signInWithEmail(email, password);
+        if (!cred.user.emailVerified) {
+          setAuthNotice(
+            `Please verify your email (${cred.user.email}) by opening the verification link sent to your inbox.`,
+          );
+        }
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : formatFirebaseAuthError(err));
+      } finally {
+        signingInRef.current = false;
+        setSigningIn(false);
+      }
+    },
+    [],
+  );
+
+  const signupWithEmail = useCallback(
+    async (
+      email: string,
+      password: string,
+      displayName: string,
+      targetPortal: UserRole,
+    ) => {
+      if (signingInRef.current) return;
+      signingInRef.current = true;
+      setAuthError(null);
+      setAuthNotice(null);
+      storePendingSelection(targetPortal, 'signup');
+      setSigningIn(true);
+      try {
+        const cred = await signUpWithEmail(email, password, displayName);
+        setAuthNotice(
+          `Account created! A verification link has been sent to ${cred.user.email}. Open it, then click "I Have Verified My Email".`,
+        );
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : formatFirebaseAuthError(err));
+      } finally {
+        signingInRef.current = false;
+        setSigningIn(false);
+      }
+    },
+    [],
+  );
+
+  const resendVerification = useCallback(async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      await resendVerificationEmail();
+      setAuthNotice('Verification email resent. Please check your inbox and spam folder.');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : formatFirebaseAuthError(err));
+    }
+  }, []);
+
+  const refreshEmailVerification = useCallback(async (): Promise<boolean> => {
+    setAuthError(null);
+    try {
+      const updated = await reloadCurrentUser();
+      if (updated) {
+        setUser(updated);
+        if (updated.emailVerified) {
+          setAuthNotice(null);
+          await loadRoles(updated);
+          return true;
+        }
+      }
+      setAuthError('Email is not verified yet. Please click the verification link sent to your inbox, then try again.');
+      return false;
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : formatFirebaseAuthError(err));
+      return false;
+    }
+  }, [loadRoles]);
+
   const logout = useCallback(async () => {
     setAuthError(null);
+    setAuthNotice(null);
     requestedPortalRef.current = null;
     requestedAuthModeRef.current = null;
     activeStudentIdRef.current = null;
@@ -422,6 +537,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         serverTime,
         signingIn,
         authError,
+        authNotice,
         clearAuthError,
         refreshProfile,
         refreshServerTime,
@@ -431,6 +547,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         activateFacultySession,
         lockFacultySession,
         loginWithGoogle,
+        loginWithEmail,
+        signupWithEmail,
+        resendVerification,
+        refreshEmailVerification,
         logout,
       }}
     >
