@@ -40,6 +40,7 @@ function AppShell() {
     signupWithEmail,
     resendVerification,
     refreshEmailVerification,
+    sendPasswordReset,
     logout,
   } = useAuth();
 
@@ -254,6 +255,7 @@ function AppShell() {
                 signingIn={signingIn}
                 onEmailSignIn={loginWithEmail}
                 onEmailSignUp={signupWithEmail}
+                onForgotPassword={sendPasswordReset}
                 onGoogleAuth={loginWithGoogle}
               />
             </div>

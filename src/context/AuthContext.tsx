@@ -13,6 +13,7 @@ import {
   logOut,
   reloadCurrentUser,
   resendVerificationEmail,
+  resetPasswordWithEmail,
   signInWithEmail,
   signInWithGoogle,
   signUpWithEmail,
@@ -79,6 +80,7 @@ interface AuthContextValue {
   ) => Promise<void>;
   resendVerification: () => Promise<void>;
   refreshEmailVerification: () => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -490,6 +492,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [loadRoles]);
 
+  const sendPasswordReset = useCallback(async (email: string) => {
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      await resetPasswordWithEmail(email);
+      setAuthNotice(
+        `If an account exists for ${email.trim().toLowerCase()}, a password reset link has been sent. Check your inbox and Spam/Junk folder to set a new password.`,
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : formatFirebaseAuthError(err));
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     setAuthError(null);
     setAuthNotice(null);
@@ -551,6 +566,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signupWithEmail,
         resendVerification,
         refreshEmailVerification,
+        sendPasswordReset,
         logout,
       }}
     >

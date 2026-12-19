@@ -20,6 +20,7 @@ interface Props {
     displayName: string,
     portal: UserRole,
   ) => Promise<void>;
+  onForgotPassword: (email: string) => Promise<void>;
   onGoogleAuth: (portal: UserRole, mode: AuthFormMode) => Promise<void>;
 }
 
@@ -49,6 +50,7 @@ export function PortalAccessCard({
   signingIn,
   onEmailSignIn,
   onEmailSignUp,
+  onForgotPassword,
   onGoogleAuth,
 }: Props) {
   const [portal, setPortal] = useState<UserRole>('student');
@@ -58,6 +60,7 @@ export function PortalAccessCard({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const meta = PORTAL_META[portal];
@@ -190,10 +193,34 @@ export function PortalAccessCard({
           />
         </label>
 
-        <label className="block space-y-1 text-xs">
-          <span className="text-slate-300 font-medium">Password</span>
+        <div className="space-y-1 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="portal-password-input" className="text-slate-300 font-medium">
+              Password
+            </label>
+            {mode === 'signin' && (
+              <button
+                type="button"
+                disabled={sendingReset || signingIn}
+                onClick={() => {
+                  setLocalError(null);
+                  const cleanEmail = email.trim();
+                  if (!cleanEmail) {
+                    setLocalError('Enter your email address above first, then click "Forgot Password?".');
+                    return;
+                  }
+                  setSendingReset(true);
+                  void onForgotPassword(cleanEmail).finally(() => setSendingReset(false));
+                }}
+                className="text-[11px] font-medium text-blue-400 hover:text-blue-300 disabled:opacity-50"
+              >
+                {sendingReset ? 'Sending reset link...' : 'Forgot Password?'}
+              </button>
+            )}
+          </div>
           <div className="relative">
             <input
+              id="portal-password-input"
               type={showPassword ? 'text' : 'password'}
               required
               minLength={6}
@@ -212,7 +239,7 @@ export function PortalAccessCard({
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
-        </label>
+        </div>
 
         {mode === 'signup' && (
           <label className="block space-y-1 text-xs">

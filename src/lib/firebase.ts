@@ -5,6 +5,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -164,6 +165,18 @@ export async function reloadCurrentUser(): Promise<User | null> {
   await current.reload();
   await current.getIdToken(true);
   return auth.currentUser;
+}
+
+export async function resetPasswordWithEmail(email: string): Promise<void> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail) {
+    throw new Error('Please enter your email address first.');
+  }
+  try {
+    await sendPasswordResetEmail(auth, cleanEmail);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
 }
 
 export async function consumeRedirectSignIn(): Promise<void> {
