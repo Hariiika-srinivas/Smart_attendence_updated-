@@ -50,19 +50,40 @@ async function callBackendJson<T extends Record<string, unknown>>(
       return { kind: 'static_fallback' };
     }
 
+    const trimmedError = rawText.trim();
+    if (trimmedError.includes('FUNCTION_INVOCATION_FAILED')) {
+      return {
+        kind: 'backend',
+        ok: false,
+        status: res.status,
+        data: {
+          error:
+            'The deployed API function failed to start. Please redeploy with the updated api/index.ts and vercel.json.',
+        } as T & { error?: string },
+      };
+    }
+
     return {
       kind: 'backend',
       ok: false,
       status: res.status,
       data: {
-        error: rawText.slice(0, 180) || `Server request failed (HTTP ${res.status}).`,
+        error: trimmedError.slice(0, 180) || `Server request failed (HTTP ${res.status}).`,
       } as T & { error?: string },
     };
   } catch (err) {
     if (err instanceof Error && err.message === 'User must be signed in.') {
       throw err;
     }
-    return { kind: 'static_fallback' };
+    const detail = err instanceof Error && err.message ? err.message : 'Network error.';
+    return {
+      kind: 'backend',
+      ok: false,
+      status: 0,
+      data: {
+        error: `Unable to reach the verification API (${detail}). Check your internet connection and retry.`,
+      } as T & { error?: string },
+    };
   }
 }
 
@@ -446,13 +467,27 @@ export async function generateQrApi(
   sessionId: string,
   validitySeconds?: 10 | 30,
 ): Promise<GeneratedQrPayload> {
-  const result = await callBackendJson<GeneratedQrPayload & Record<string, unknown>>(
-    '/api/attendance/qr/generate',
-    {
-      method: 'POST',
-      body: JSON.stringify({ sessionId, validitySeconds }),
-    },
-  );
+  const sendRequest = () =>
+    callBackendJson<GeneratedQrPayload & Record<string, unknown>>(
+      '/api/attendance/qr/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, validitySeconds }),
+      },
+    );
+
+  let result = await sendRequest();
+  // Brief retry in case a newly created session has not propagated to Firestore REST yet
+  if (
+    result.kind === 'backend' &&
+    !result.ok &&
+    result.status === 404 &&
+    (result.data.error || '').toLowerCase().includes('session not found')
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    result = await sendRequest();
+  }
+
   if (result.kind === 'static_fallback') {
     throw new Error(BACKEND_REQUIRED_MSG);
   }
