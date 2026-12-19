@@ -397,36 +397,34 @@ export function analyzeVideoFrame(
   const centerY = (forehead.y + chin.y) / 2;
 
   const alignedInOval =
-    faceWidth >= 0.16 &&
-    faceWidth <= 0.78 &&
-    faceHeight >= 0.2 &&
-    faceHeight <= 0.88 &&
-    Math.abs(centerX - 0.5) <= 0.22 &&
-    Math.abs(centerY - 0.5) <= 0.24;
+    faceWidth >= 0.14 &&
+    faceWidth <= 0.84 &&
+    faceHeight >= 0.18 &&
+    faceHeight <= 0.9 &&
+    Math.abs(centerX - 0.5) <= 0.25 &&
+    Math.abs(centerY - 0.5) <= 0.26;
 
-  // Yaw calculation from facial transformation matrix or geometric nose-to-cheek asymmetry
-  let yaw = 0;
+  // Nose-to-cheek geometric asymmetry on unmirrored selfie video:
+  // turning to user's LEFT moves nose toward landmark 454 (larger leftNoseGap, smaller rightNoseGap),
+  // so (rightNoseGap - leftNoseGap) gives NEGATIVE = user left, POSITIVE = user right.
+  const leftNoseGap = Math.abs(noseTip.x - leftCheek.x);
+  const rightNoseGap = Math.abs(rightCheek.x - noseTip.x);
+  const geomYaw = (rightNoseGap - leftNoseGap) / (leftNoseGap + rightNoseGap + 1e-5);
+
   let pitch = 0;
+  let matrixYaw: number | null = null;
   const matrix = result.facialTransformationMatrixes?.[0]?.data;
   if (matrix && matrix.length >= 12) {
     // Column-major 4x4 transformation matrix
-    yaw = Math.atan2(matrix[8], matrix[10]);
+    const rawYaw = Math.atan2(matrix[8], matrix[10]);
+    if (Number.isFinite(rawYaw)) matrixYaw = -rawYaw;
     pitch = Math.atan2(-matrix[9], Math.hypot(matrix[8], matrix[10]));
-  } else {
-    const leftDist = Math.abs(noseTip.x - leftCheek.x);
-    const rightDist = Math.abs(rightCheek.x - noseTip.x);
-    const denom = leftDist + rightDist || 1;
-    yaw = ((rightDist - leftDist) / denom) * 0.8;
   }
-
-  // Note: front camera preview is mirrored horizontally for natural UX,
-  // but raw video frame coordinates follow actual physical movement:
-  // turning head to user's physical left moves nose toward rightCheek in unmirrored camera space.
-  // Normalize sign so negative = user turns left, positive = user turns right.
-  const leftNoseGap = Math.abs(noseTip.x - leftCheek.x);
-  const rightNoseGap = Math.abs(rightCheek.x - noseTip.x);
-  const geomYaw = (leftNoseGap - rightNoseGap) / (leftNoseGap + rightNoseGap + 1e-5);
-  const normalizedYaw = Math.abs(yaw) > 0.02 ? -yaw : geomYaw;
+  // Blend matrix yaw and geometric yaw only when signs agree, avoiding sudden sign flips near center
+  const normalizedYaw =
+    matrixYaw !== null && matrixYaw * geomYaw >= 0
+      ? 0.65 * matrixYaw + 0.35 * geomYaw
+      : geomYaw;
 
   const ear = computeEAR(lm);
   let blinkScore = 0;
@@ -451,7 +449,7 @@ export function analyzeVideoFrame(
   let guidanceMessage = 'Face detected and aligned.';
   if (!alignedInOval) {
     guidanceMessage =
-      faceWidth < 0.2
+      faceWidth < 0.18
         ? 'Move slightly closer to the camera.'
         : 'Center your face inside the oval frame.';
   } else if (lightingStatus === 'TOO_DARK') {

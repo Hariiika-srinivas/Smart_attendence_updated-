@@ -1896,19 +1896,25 @@ export function createApiApp() {
       }
 
       const recordId = `${loc.sessionId}_${roles.studentId}`;
-      const receiptNonce = crypto.randomUUID();
-      const verificationReceipt = signVerificationToken({
-        type: 'QR_GPS_FACE_RECEIPT',
+      const receiptNonce = crypto.randomBytes(12).toString('hex');
+      const receiptCanonical = [
+        'QR_GPS_FACE_RECEIPT',
         uid,
-        studentId: roles.studentId,
-        sessionId: loc.sessionId,
-        qrSessionId: loc.qrSessionId,
-        distanceMeters: loc.distanceMeters,
-        accuracyMeters: loc.accuracyMeters,
-        similarityScore: face.similarityScore,
-        nonce: receiptNonce,
-        expiresAt: serverNowMs + 60_000,
-      });
+        roles.studentId,
+        loc.sessionId,
+        loc.qrSessionId,
+        loc.distanceMeters,
+        loc.accuracyMeters,
+        face.similarityScore,
+        receiptNonce,
+        serverNowMs,
+      ].join('|');
+      const receiptHmac = crypto
+        .createHmac('sha256', getTokenSecret())
+        .update(receiptCanonical)
+        .digest('base64url');
+      // Compact 85-char HMAC-SHA256 receipt — always passes firestore.rules (16 <= size <= 512)
+      const verificationReceipt = `v1.${serverNowMs}.${receiptNonce}.${receiptHmac}`;
 
       const commitRes = await fsCommit(
         [
@@ -1925,8 +1931,8 @@ export function createApiApp() {
                 verificationStatus: 'VERIFIED',
                 qrSessionId: loc.qrSessionId,
                 locationVerified: true,
-                distanceFromClassroomMeters: loc.distanceMeters,
-                gpsAccuracyMeters: loc.accuracyMeters,
+                distanceFromClassroomMeters: Math.max(0, Number(loc.distanceMeters.toFixed(2))),
+                gpsAccuracyMeters: Math.max(0, Number(loc.accuracyMeters.toFixed(2))),
                 verificationReceipt,
               }),
             },
@@ -1950,9 +1956,14 @@ export function createApiApp() {
           });
           return;
         }
+        console.error('[attendance/mark] fsCommit failed:', commitRes.status, commitRes.error);
         res.status(commitRes.status === 403 ? 403 : 500).json({
           marked: false,
-          error: 'Could not record attendance. Please try again.',
+          failedStage: 'ATTENDANCE_MARK_FAILED',
+          error:
+            commitRes.status === 403
+              ? 'Attendance could not be saved because the session closed, QR expired, or your student enrollment changed. Please scan the latest QR and try again.'
+              : 'Could not record attendance. Please try again.',
         });
         return;
       }

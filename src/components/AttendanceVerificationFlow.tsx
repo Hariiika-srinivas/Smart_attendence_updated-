@@ -22,6 +22,7 @@ import {
 } from '../services/apiClient';
 import {
   analyzeVideoFrame,
+  averageAndNormalizeEmbeddings,
   drawFaceLandmarksOverlay,
   extractBiometricEmbedding,
   getFaceLandmarker,
@@ -155,6 +156,10 @@ export function AttendanceVerificationFlow({
     stepYawPeak: number;
     blinkTriggered: boolean;
     straightHoldFrames: number;
+    baselineEar: number;
+    smoothYaw: number;
+    lastFrontalCaptureAt: number;
+    bestFrontalEmbeddings: Array<{ score: number; embedding: number[] }>;
   }>({
     challengeId: '',
     challengeToken: null,
@@ -172,6 +177,10 @@ export function AttendanceVerificationFlow({
     stepYawPeak: 0,
     blinkTriggered: false,
     straightHoldFrames: 0,
+    baselineEar: 0.28,
+    smoothYaw: 0,
+    lastFrontalCaptureAt: 0,
+    bestFrontalEmbeddings: [],
   });
 
   const stopFaceCamera = useCallback(() => {
@@ -470,6 +479,10 @@ export function AttendanceVerificationFlow({
           stepYawPeak: 0,
           blinkTriggered: false,
           straightHoldFrames: 0,
+          baselineEar: 0.28,
+          smoothYaw: 0,
+          lastFrontalCaptureAt: 0,
+          bestFrontalEmbeddings: [],
         };
       } catch (err) {
         if (!mounted) return;
@@ -575,27 +588,60 @@ export function AttendanceVerificationFlow({
                 cs.stepYawPeak = res.yaw;
               }
 
+              // Smooth yaw and keep a rolling open-eye EAR baseline for glasses/mobile stability
+              cs.smoothYaw = cs.yawSamples.length === 1 ? res.yaw : 0.65 * cs.smoothYaw + 0.35 * res.yaw;
+              if (res.blinkScore < 0.2 && res.ear > 0.17 && res.ear < 0.42) {
+                cs.baselineEar = 0.9 * cs.baselineEar + 0.1 * res.ear;
+              }
+
+              // Continuously capture up to 5 high-quality FRONTAL frames so face matching never
+              // compares a mid-head-turn or mid-blink frame against the enrolled template!
+              const nowPerf = performance.now();
+              if (
+                Math.abs(cs.smoothYaw) < 0.14 &&
+                res.alignedInOval &&
+                res.lightingStatus === 'GOOD' &&
+                res.qualityScore >= 0.25 &&
+                res.blinkScore < 0.28 &&
+                nowPerf - cs.lastFrontalCaptureAt >= 150
+              ) {
+                const candidateEmbedding = extractBiometricEmbedding(
+                  video,
+                  res.landmarks,
+                  offscreenRef.current,
+                );
+                const frameScore = res.qualityScore - Math.abs(cs.smoothYaw) * 0.8 - res.blinkScore * 0.5;
+                cs.bestFrontalEmbeddings.push({ score: frameScore, embedding: candidateEmbedding });
+                cs.bestFrontalEmbeddings.sort((a, b) => b.score - a.score);
+                if (cs.bestFrontalEmbeddings.length > 5) {
+                  cs.bestFrontalEmbeddings.length = 5;
+                }
+                cs.lastFrontalCaptureAt = nowPerf;
+              }
+
               const currentChallenge = cs.sequence[cs.currentIndex];
               let stepCompleted = false;
 
               if (currentChallenge === 'BLINK_EYES') {
-                if (res.blinkScore > 0.42 || res.ear < 0.21) {
+                const eyeClosedThreshold = Math.min(0.21, cs.baselineEar * 0.78);
+                const eyeOpenThreshold = Math.max(0.19, cs.baselineEar * 0.85);
+                if (res.blinkScore > 0.35 || res.ear < eyeClosedThreshold) {
                   cs.blinkTriggered = true;
-                } else if (cs.blinkTriggered && res.ear > 0.22) {
+                } else if (cs.blinkTriggered && (res.blinkScore < 0.22 || res.ear > eyeOpenThreshold)) {
                   stepCompleted = true;
                 }
               } else if (currentChallenge === 'TURN_LEFT') {
-                if (res.yaw < -0.14) {
+                if (cs.smoothYaw < -0.11 || res.yaw < -0.12) {
                   stepCompleted = true;
                 }
               } else if (currentChallenge === 'TURN_RIGHT') {
-                if (res.yaw > 0.14) {
+                if (cs.smoothYaw > 0.11 || res.yaw > 0.12) {
                   stepCompleted = true;
                 }
               } else if (currentChallenge === 'LOOK_STRAIGHT') {
-                if (Math.abs(res.yaw) < 0.1 && res.alignedInOval && res.qualityScore >= 0.45) {
+                if (Math.abs(cs.smoothYaw) < 0.13 && res.alignedInOval && res.qualityScore >= 0.26) {
                   cs.straightHoldFrames += 1;
-                  if (cs.straightHoldFrames >= 8) {
+                  if (cs.straightHoldFrames >= 5) {
                     stepCompleted = true;
                   }
                 } else {
@@ -626,11 +672,16 @@ export function AttendanceVerificationFlow({
                 setChallengeIdx(cs.currentIndex);
 
                 if (cs.currentIndex >= cs.sequence.length) {
-                  const embedding = extractBiometricEmbedding(
-                    video,
-                    res.landmarks,
-                    offscreenRef.current,
-                  );
+                  const embedding =
+                    cs.bestFrontalEmbeddings.length > 0
+                      ? averageAndNormalizeEmbeddings(
+                          cs.bestFrontalEmbeddings.map((item) => item.embedding),
+                        )
+                      : extractBiometricEmbedding(
+                          video,
+                          res.landmarks,
+                          offscreenRef.current,
+                        );
                   void finishFaceAuthAndMark(embedding);
                   return;
                 }
@@ -901,6 +952,7 @@ export function AttendanceVerificationFlow({
                 <div className="relative rounded-2xl overflow-hidden bg-black aspect-[4/3] border border-slate-800">
                   <video
                     ref={videoRef}
+                    autoPlay
                     muted
                     playsInline
                     className="w-full h-full object-cover -scale-x-100"
@@ -1098,7 +1150,7 @@ export function AttendanceVerificationFlow({
               )}
             </div>
 
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               <button
                 type="button"
                 onClick={onClose}
@@ -1106,6 +1158,19 @@ export function AttendanceVerificationFlow({
               >
                 Close
               </button>
+              {failedStage === 'FACE_MISMATCH' && onOpenEnrollment && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopFaceCamera();
+                    onOpenEnrollment();
+                  }}
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-100 text-sm font-medium inline-flex items-center justify-center gap-1.5"
+                >
+                  <ScanFace className="w-4 h-4" />
+                  Re-enroll Face
+                </button>
+              )}
               <button
                 type="button"
                 onClick={resetAndScanAgain}
